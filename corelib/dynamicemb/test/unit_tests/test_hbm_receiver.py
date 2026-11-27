@@ -7,10 +7,8 @@
     bash test/unit_tests/test_hbm_receiver_dist.sh
 """
 
-import copy
 import gc
 import os
-import pickle
 import sys
 import tempfile
 import weakref
@@ -487,79 +485,19 @@ def test_request_local_receiver_types_are_collectible():
     assert all(ref() is None for ref in types)
 
 
-def test_receiver_type_pool_keeps_live_requests_independent():
-    from dynamicemb.shard.input_dist import _ReceiverTypePool, resolve_at_receive
+def test_request_local_receivers_keep_live_requests_independent():
+    from dynamicemb.shard.input_dist import resolve_at_receive
 
     features = KeyedJaggedTensor(
         keys=["f"], values=torch.tensor([7]), lengths=torch.tensor([1])
     )
-    pool = _ReceiverTypePool()
-    first = resolve_at_receive(features, lambda received: received, pool)
-    second = resolve_at_receive(features, lambda received: received, pool)
-    first_type = type(first)
-    assert first_type is not type(second)
+    first = resolve_at_receive(features, lambda received: received)
+    second = resolve_at_receive(features, lambda received: received)
+    assert type(first) is not type(second)
     second_result = _finish_receiver(second, 20)
     first_result = _finish_receiver(first, 10)
     assert _finish_receiver(first, 999) is first_result
-    del first
-    gc.collect()
-    third = resolve_at_receive(features, lambda received: received, pool)
-    assert type(third) is first_type
-    third_result = _finish_receiver(third, 30)
     assert _finish_receiver(second, 999) is second_result
-    for result, expected in [
-        (first_result, 10),
-        (second_result, 20),
-        (third_result, 30),
-    ]:
-        torch.testing.assert_close(result.values(), torch.tensor([expected]))
-
-
-def test_receiver_type_pool_bounds_idle_types_without_retaining_requests():
-    from dynamicemb.shard.input_dist import _ReceiverTypePool, resolve_at_receive
-
-    features = KeyedJaggedTensor(
-        keys=["f"], values=torch.tensor([7]), lengths=torch.tensor([1])
-    )
-    pool = _ReceiverTypePool()
-    requests = [
-        resolve_at_receive(features, lambda received: received, pool)
-        for _ in range(128)
-    ]
-    assert len({type(request) for request in requests}) == len(requests)
-    types = [weakref.ref(type(request)) for request in requests]
-    resolvers = [weakref.ref(request._receiver_resolver) for request in requests]
-    results = [
-        weakref.ref(_finish_receiver(request, i)) for i, request in enumerate(requests)
-    ]
-    del requests
-    gc.collect()
-    assert all(ref() is None for ref in resolvers)
-    assert all(ref() is None for ref in results)
-    retained = {ref() for ref in types if ref() is not None}
-    assert 0 < len(retained) <= 8
-
-
-@pytest.mark.parametrize("copy_kind", ["deepcopy", "pickle"])
-def test_receiver_type_pool_copy_has_independent_request_owners(copy_kind):
-    from dynamicemb.shard.input_dist import _ReceiverTypePool, resolve_at_receive
-
-    features = KeyedJaggedTensor(
-        keys=["f"], values=torch.tensor([7]), lengths=torch.tensor([1])
-    )
-    pool = _ReceiverTypePool()
-    warm = resolve_at_receive(features, lambda received: received, pool)
-    del warm
-    gc.collect()
-    other = (
-        copy.deepcopy(pool)
-        if copy_kind == "deepcopy"
-        else pickle.loads(pickle.dumps(pool))
-    )
-    first = resolve_at_receive(features, lambda received: received, pool)
-    second = resolve_at_receive(features, lambda received: received, other)
-    second_result = _finish_receiver(second, 20)
-    first_result = _finish_receiver(first, 10)
     torch.testing.assert_close(first_result.values(), torch.tensor([10]))
     torch.testing.assert_close(second_result.values(), torch.tensor([20]))
 
