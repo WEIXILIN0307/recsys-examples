@@ -504,7 +504,7 @@ def test_request_local_receivers_keep_live_requests_independent():
 
 @pytest.mark.parametrize("clear_inputs", [False, True])
 def test_native_receiver_type_stays_owned_until_awaitable_is_dropped(clear_inputs):
-    from dynamicemb.shard.input_dist import _ReceiverTypePool, resolve_at_receive
+    from dynamicemb.shard.input_dist import resolve_at_receive
     from torchrec.distributed.dist_data import KJTAllToAll, KJTAllToAllTensorsAwaitable
 
     world = dist.get_world_size()
@@ -512,7 +512,6 @@ def test_native_receiver_type_stays_owned_until_awaitable_is_dropped(clear_input
         pytest.skip("Requires native multi-rank tensors awaitables")
     if clear_inputs and not hasattr(KJTAllToAllTensorsAwaitable, "clear_inputs"):
         pytest.skip("TorchRec does not expose clear_inputs")
-    pool = _ReceiverTypePool()
 
     def source(offset):
         features = KeyedJaggedTensor(
@@ -520,19 +519,18 @@ def test_native_receiver_type_stays_owned_until_awaitable_is_dropped(clear_input
             values=torch.arange(world, device="cuda") + 100 * dist.get_rank() + offset,
             lengths=torch.ones(world, device="cuda", dtype=torch.int64),
         )
-        return resolve_at_receive(features, lambda received: received, pool)
+        return resolve_at_receive(features, lambda received: received)
 
     distribution = KJTAllToAll(dist.group.WORLD, [1] * world)
     first, second = source(0), source(10000)
-    first_type = type(first)
+    first_owner = weakref.ref(first._receiver_resolver)
     first_request = distribution(first).wait()
     second_request = distribution(second).wait()
     if clear_inputs:
         first_request.clear_inputs()
     del first
     gc.collect()
-    third = source(20000)
-    assert type(third) is not first_type
+    assert first_owner() is not None
     second_result = second_request.wait()
     first_result = first_request.wait()
     assert first_request.wait() is first_result
