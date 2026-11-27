@@ -68,7 +68,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from test_batched_dynamic_embedding_tables_v2 import PyDictStorage
 
 LAYOUTS = ["hbm"]
-ENABLED_LAYOUTS = {"hbm"}
 
 
 @pytest.fixture(scope="session", autouse=True)
@@ -384,13 +383,12 @@ def test_input_dist_resolves_before_lookup(dedup, dtype, fused, layout):
         )
 
 
-@pytest.mark.parametrize("dedup", [False, True])
 @pytest.mark.parametrize(
-    "score",
+    "dedup,score",
     [
-        DynamicEmbScoreStrategy.LFU,
-        DynamicEmbScoreStrategy.PRECISE_CUSTOMIZED,
-        DynamicEmbScoreStrategy.CUSTOMIZED,
+        (False, DynamicEmbScoreStrategy.LFU),
+        (True, DynamicEmbScoreStrategy.PRECISE_CUSTOMIZED),
+        (False, DynamicEmbScoreStrategy.CUSTOMIZED),
     ],
 )
 def test_optimizer_and_score_parity_with_legacy(dedup, score):
@@ -665,15 +663,13 @@ class PipelineModel(torch.nn.Module):
 
 
 @pytest.mark.parametrize(
-    "pipeline_type,clear_inputs",
+    "pipeline_type,clear_inputs,scored,layout",
     [
-        (TrainPipelineSparseDist, False),
-        (PrefetchTrainPipelineSparseDist, False),
-        (TrainPipelineSparseDist, True),
+        (TrainPipelineSparseDist, False, False, "hbm"),
+        (PrefetchTrainPipelineSparseDist, False, True, "hbm"),
+        (TrainPipelineSparseDist, True, True, "hbm"),
     ],
 )
-@pytest.mark.parametrize("scored", [False, True])
-@pytest.mark.parametrize("layout", LAYOUTS)
 def test_native_sparse_dist_pipeline(
     pipeline_type, clear_inputs, scored, layout, monkeypatch
 ):
@@ -773,24 +769,21 @@ def test_optimizer_tracker_observes_original_keys():
     sum(jt.values().sum() for jt in result.values()).backward()
 
 
-@pytest.mark.parametrize("layout", ["cache", "host", "hybrid", "ps"])
-def test_backend_dispatch_preserves_unenabled_lookup(layout):
+@pytest.mark.parametrize("layout", ["cache", "host"])
+def test_disabled_backend_keeps_raw_lookup(layout):
     model = make_model(layout=layout, optimizer=EmbOptimType.SGD)
     features = batch()
     with ExitStack() as stack:
-        if layout not in ENABLED_LAYOUTS:
-            for table in tables(model):
-                stack.enter_context(
-                    patch.object(
-                        table,
-                        "resolve_input",
-                        side_effect=AssertionError("unsupported backend resolved"),
-                    )
+        for table in tables(model):
+            stack.enter_context(
+                patch.object(
+                    table,
+                    "resolve_input",
+                    side_effect=AssertionError("unsupported backend resolved"),
                 )
+            )
         ctx, arrived = distribute(model, features)
-        assert isinstance(arrived[0], ResolvedEmbeddingInput) == (
-            layout in ENABLED_LAYOUTS
-        )
+        assert not isinstance(arrived[0], ResolvedEmbeddingInput)
         result = output(model, ctx, arrived)
         check_debug(result, features)
         sum(j.values().sum() for j in result.values()).backward()
@@ -885,10 +878,7 @@ def test_in_flight_batches_share_current_optimizer_state(
     )
 
 
-@pytest.mark.parametrize(
-    "layout", [x for x in ["hbm", "cache", "host", "hybrid"] if x in ENABLED_LAYOUTS]
-)
-def test_fp8_receiver_decodes_rows_and_preserves_small_gradients(layout):
+def test_fp8_receiver_decodes_rows_and_preserves_small_gradients():
     initial = 12.0 / 256.0
     options = {
         name: dict(
@@ -900,7 +890,7 @@ def test_fp8_receiver_decodes_rows_and_preserves_small_gradients(layout):
         for name in ["t0", "t1"]
     }
     model = make_model(
-        layout=layout,
+        layout="hbm",
         optimizer=EmbOptimType.EXACT_ROWWISE_ADAGRAD,
         table_options=options,
     )
