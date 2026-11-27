@@ -224,14 +224,6 @@ class _DynamicLookupMixin(torch.nn.Module):
             for emb_op in self._emb_modules
         )
 
-    @property
-    def resolves_input_dist(self) -> bool:
-        return any(
-            isinstance(emb, (BatchedDynamicEmbedding, BatchedDynamicEmbeddingBag))
-            and emb.resolves_input_dist
-            for emb in self._emb_modules
-        )
-
     def resolve_input(self, features: KeyedJaggedTensor) -> KeyedJaggedTensor:
         groups = features.split(self._feature_splits)
         resolved = []
